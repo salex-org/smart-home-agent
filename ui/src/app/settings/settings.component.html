@@ -1,0 +1,39 @@
+<mat-accordion>
+    <mat-expansion-panel>
+        <mat-expansion-panel-header>
+            <mat-panel-title>
+                <mat-icon fontSet="material-symbols-outlined">api</mat-icon>
+                &nbsp;Software
+            </mat-panel-title>
+            <mat-panel-description>{{ environment.version }}</mat-panel-description>
+        </mat-expansion-panel-header>
+        <mat-list>
+            <mat-list-item>
+                <div matListItemTitle>Angular Core</div>
+                <div matListItemLine>{{angularVersion}}</div>
+            </mat-list-item>
+            <mat-list-item>
+                <div matListItemTitle>Angular Material</div>
+                <div matListItemLine>{{materialVersion}}</div>
+            </mat-list-item>
+            <mat-divider></mat-divider>
+            <mat-list-item>
+                <div matListItemTitle>Espressif IoT Development Framework</div>
+                <div matListItemLine>{{info?.software?.esp}}</div>
+            </mat-list-item>
+            <mat-list-item>
+                <div matListItemTitle>Arduino Framework</div>
+                <div matListItemLine>{{info?.software?.arduino}}</div>
+            </mat-list-item>
+            <mat-divider></mat-divider>
+            <mat-list-item>
+                <div matListItemTitle>Arduino JSON Library</div>
+                <div matListItemLine>{{info?.software?.libraries?.json}}</div>
+            </mat-list-item>
+            <mat-list-item>
+                <div matListItemTitle>WebSocket Library</div>
+                <div matListItemLine>{{info?.software?.libraries?.websocket}}</div>
+            </mat-list-item>
+        </mat-list>
+    </mat-expansion-panel>
+</mat-accordion>

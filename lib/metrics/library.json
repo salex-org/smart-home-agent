@@ -1,0 +1,4 @@
+{
+  "name": "metrics",
+  "description": "provides Prometheus metrics as http server module"
+}

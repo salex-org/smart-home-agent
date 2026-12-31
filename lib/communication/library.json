@@ -1,0 +1,4 @@
+{
+  "name": "communication",
+  "description": "contains the http server and the wifi manager"
+}

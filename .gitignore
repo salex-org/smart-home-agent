@@ -1,4 +1,31 @@
+.DS_Store
 .pio
+.idea
 .vscode
+
+install.zip
+
+~$*.xlsx
+.$*.drawio.bkp
+
+# Compiled angular output
+/ui/dist
+/ui/tmp
+/ui/out-tsc
+/ui/bazel-out
+/data
+
+# Angular cache
+/ui/.angular/cache
+/ui/test-result
+
+# Node
+node_modules
+npm-debug.log
+yarn-error.log
+
 pcb/*-backups
 pcb/gerber/*.zip
+
+include/server_certs.hpp
+old-stuff

@@ -1,80 +1,163 @@
-#include <agent.hpp>                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               
+#include <Arduino.h>
+#include <WiFi.h>
 
-AgentConfiguration configuration;
+#include <ctime>
+#include <memory>
 
-ConnectionManager connectionManager;
+#include <esp_bt.h>
+#include <esp_system.h>
 
-MeasuringController electricityMeasuringController(connectionManager, configuration, "electricity", IR_SENSOR, HIGH, 500UL, IR_STATUS_LED, 13.33);
+#include "hardware.h"
+#include "display.h"
+#include "provisioning.h"
+#include "settings.h"
 
-MeasuringController gasMeasuringController(connectionManager, configuration, "gas", REED_CONTACT, HIGH, 5000UL, REED_STATUS_LED, 0.1);
-
-UserInterface ui(electricityMeasuringController, gasMeasuringController, DISPLAY_ADDRESS, BUTTON_PIN);
+// Workaround for arduino-esp32 2.x: initArduino() releases all BT memory if the weak
+// btInUse() (returning false) is linked instead of the strong one from esp32-hal-bt.c.
+// Referencing it here forces the linker to pull in esp32-hal-bt.o.
+extern "C" bool btInUse();
 
 enum ProgramMode {
-	RUN,
-	CONFIG
+    RUN_MODE,
+    PROVISIONING_MODE
 };
 
-ProgramMode currentProgramMode = RUN;
+class WelcomePage : public DisplayPage {
+public:
+    std::string getName() const override {
+        return "welcome";
+    }
 
-void setup_run() {
-	// Load configuration
-	configuration.load();
+    void render() override {
+        display->setTextAlignment(TEXT_ALIGN_CENTER);
+        display->setFont(ArialMT_Plain_16);
+        display->drawString(64, 24, "Welcome");
+    }
+};
 
-	// Initialize WiFi and MQTT client
-	connectionManager.setup(configuration);
+WelcomePage welcomePage;
 
-	// Initialize local time from NTP Server and set Timezone
-	ui.showInitMessage();
-	ezt::waitForSync();
-	ui.setTimezone();
-	ui.switchDisplayOff();
+SettingsManager settingsManager;
+DisplayManager displayManager(DISPLAY_ADDRESS, BUTTON_PIN);
+std::unique_ptr<Provisioner> provisioner;
+ProgramMode currentProgramMode = RUN_MODE;
 
-	// Initialize measuring controller
-	electricityMeasuringController.setup();
-	gasMeasuringController.setup();
+static void releaseBluetoothMemory() {
+    if(esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE) {
+        esp_err_t releaseResult = esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+        Serial.printf("BT-Speicher freigegeben: %s\n", esp_err_to_name(releaseResult));
+    } else {
+        Serial.println("BT-Speicher nicht freigegeben: Controller nicht im Idle-Zustand");
+    }
+}
+
+static bool connectWiFi(unsigned long timeoutMs) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(settingsManager.getDeviceName().c_str());
+    WiFi.begin();
+
+    unsigned long start = millis();
+    while(WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
+        delay(100);
+    }
+
+    if(WiFi.status() != WL_CONNECTED) {
+        Serial.println("WLAN-Verbindung fehlgeschlagen");
+        return false;
+    }
+
+    Serial.printf("WLAN verbunden, IP: %s\n", WiFi.localIP().toString().c_str());
+    return true;
+}
+
+static bool synchronizeTime(unsigned long timeoutMs) {
+    static const time_t MIN_VALID_UNIX_TIME = 1700000000;
+    static const unsigned long RETRY_INTERVAL_MS = 250UL;
+
+    configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+
+    unsigned long start = millis();
+    while(millis() - start < timeoutMs) {
+        if(time(nullptr) > MIN_VALID_UNIX_TIME) {
+            Serial.println("Zeit synchronisiert");
+            return true;
+        }
+        delay(RETRY_INTERVAL_MS);
+    }
+
+    Serial.println("Zeitsynchronisierung fehlgeschlagen");
+    return false;
+}
+
+static void loopWiFiWatchdog() {
+    static const unsigned long CHECK_INTERVAL_MS = 30000UL;
+    static unsigned long lastCheck = 0UL;
+
+    unsigned long now = millis();
+    if(now - lastCheck < CHECK_INTERVAL_MS) {
+        return;
+    }
+    lastCheck = now;
+
+    if(WiFi.status() == WL_CONNECTED) {
+        return;
+    }
+
+    Serial.println("WLAN-Verbindung unterbrochen, verbinde neu...");
+    WiFi.disconnect();
+    WiFi.begin();
 }
 
 void setup() {
-	Serial.begin(115200);
+    // wait 5 seconds before running the bootstrap to ensure hardware is ready
+    delay(3000);
 
-	// Initialize pin modes
-	pinMode(REED_STATUS_LED, OUTPUT);
-	pinMode(IR_STATUS_LED, OUTPUT);
-	pinMode(REED_CONTACT, INPUT);
-	pinMode(IR_SENSOR, INPUT);
-	pinMode(BUTTON_PIN, INPUT);
+    // Initialize pin modes
+    pinMode(REED_STATUS_LED, OUTPUT);
+    pinMode(IR_STATUS_LED, OUTPUT);
+    pinMode(REED_CONTACT, INPUT);
+    pinMode(IR_SENSOR, INPUT);
+    pinMode(BUTTON_PIN, INPUT);
 
-	// Initialize UI
-	ui.setup();
+    // Start logging
+    Serial.begin(115200);
+    Serial.println("Los geht die wilde Fahrt ;-)");
+    Serial.printf("BT in use: %d\n", btInUse());
 
-	// Check wich mode to start
-	if(digitalRead(BUTTON_PIN) == HIGH) {
-		currentProgramMode = CONFIG;
-	}
+    if(!settingsManager.begin()) {
+        Serial.println("Einstellungen konnten nicht geladen werden");
+    } else {
+        Serial.printf("Device name: %s\n", settingsManager.getDeviceName().c_str());
+    }
 
-	// Setup the startet mode
-	if(currentProgramMode == RUN)  {
-		setup_run();
-	}
-	if(currentProgramMode == CONFIG)  {
-		configuration.setupConfigMode(ui);
-	}
-}
+    // Check which mode to start
+    bool buttonPressed = digitalRead(BUTTON_PIN) == HIGH;
+    bool hasCredentials = Provisioner::hasWiFiCredentials();
+    Serial.printf("Button: %d, WiFi-Credentials vorhanden: %d\n", buttonPressed, hasCredentials);
+    if(buttonPressed || !hasCredentials) {
+        provisioner.reset(new Provisioner(&displayManager, settingsManager.getDeviceName()));
+        provisioner->begin(buttonPressed);
+        currentProgramMode = PROVISIONING_MODE;
+    } else {
+        releaseBluetoothMemory();
+        currentProgramMode = RUN_MODE;
 
-void loop_run() {
-	ui.loop();
-	connectionManager.loop(configuration);
-	electricityMeasuringController.loop();
-	gasMeasuringController.loop();
+        if(connectWiFi(10000UL)) {
+            synchronizeTime(15000UL);
+        }
+
+        displayManager.addPage(&welcomePage);
+    }
+
+    // Start display manager before provisioning uses it
+    displayManager.begin();
 }
 
 void loop() {
-	// Loop the started mode
-	if(currentProgramMode == RUN)  {
-		loop_run();
-	}
-	if(currentProgramMode == CONFIG)  {
-		configuration.loopConfigMode();
-	}
+    displayManager.loop();
+    if(currentProgramMode == PROVISIONING_MODE && provisioner) {
+        provisioner->loop();
+    } else if(currentProgramMode == RUN_MODE) {
+        loopWiFiWatchdog();
+    }
 }

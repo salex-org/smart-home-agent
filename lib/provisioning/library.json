@@ -1,0 +1,4 @@
+{
+  "name": "provisioning",
+  "description": "manages the wifi provisioning using BLE"
+}
