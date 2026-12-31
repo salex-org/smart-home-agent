@@ -1,0 +1,4 @@
+{
+  "name": "measuring",
+  "description": "contains measuring modules for gas and electricity and provides an API and a metrics endpoint"
+}

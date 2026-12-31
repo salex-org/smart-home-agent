@@ -1,0 +1,4 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+app,      app,  factory, 0x10000,  0x280000,
+nvs,      data, nvs,     0x290000, 0x10000,
+ui,       data, spiffs,  0x2A0000, 0x140000,

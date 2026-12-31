@@ -1,0 +1,4 @@
+{
+  "name": "ui",
+  "description": "contains a http server module for serving the ui code"
+}

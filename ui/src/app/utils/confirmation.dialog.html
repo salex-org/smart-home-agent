@@ -1,0 +1,8 @@
+<h2 mat-dialog-title>{{data?.title}}</h2>
+<mat-dialog-content>
+    {{data?.content}}
+</mat-dialog-content>
+<mat-dialog-actions>
+    <button mat-stroked-button [matDialogClose]="'ok'">OK</button>
+    <button mat-stroked-button [matDialogClose]="'cancel'" cdkFocusInitial>Cancel</button>
+</mat-dialog-actions>
