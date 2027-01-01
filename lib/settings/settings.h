@@ -80,7 +80,13 @@ private:
     std::string privateKey;
 
     bool load();
+    bool ensureDefaultPasswords();
     bool ensureDeviceName();
+    bool ensureDefaultMeters();
+    bool ensureDefaultMeter(const std::string& meterName,
+                            double incrementPerPulse,
+                            uint32_t stabilizationInterval);
+    bool registerMeterName(const std::string& meterName);
     bool storeString(const char* key, const std::string& value);
     std::string loadString(const char* key);
     bool storePort(const char* key, uint16_t port);

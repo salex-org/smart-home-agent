@@ -5,11 +5,15 @@
 #include <cstring>
 #include <string>
 
+#include "basic_auth.h"
+
 namespace {
     const char* const SETTINGS_URI = "/api/settings";
     const char* const METERS_URI = "/api/settings/meters";
     const char* const METERS_URI_PREFIX = "/api/settings/meters/";
     const size_t MAX_REQUEST_BODY_SIZE = 16384;
+    const char* const ADMIN_AUTH_USERNAME = "admin";
+    const char* const ADMIN_AUTH_REALM = "smart-home-agent-admin";
 
     struct SettingsUpdate {
         bool hasName = false;
@@ -65,6 +69,14 @@ namespace {
         char body[256];
         size_t length = serializeJson(document, body, sizeof(body));
         return sendJson(request, status, std::string(body, length));
+    }
+
+    esp_err_t authorizeAdmin(httpd_req_t* request, SettingsManager* settings) {
+        if(!checkBasicAuth(request, ADMIN_AUTH_USERNAME, settings->getUiPassword())) {
+            prepareBasicAuthChallenge(request, ADMIN_AUTH_REALM);
+            return sendError(request, "401 Unauthorized", "unauthorized");
+        }
+        return ESP_OK;
     }
 
     bool readRequestBody(httpd_req_t* request, std::string& body) {
@@ -271,6 +283,10 @@ esp_err_t SettingsHttpModule::getSettingsHandler(httpd_req_t* request) {
     if(module == nullptr || module->settings == nullptr) {
         return sendError(request, "500 Internal Server Error", "settings unavailable");
     }
+    esp_err_t authorization = authorizeAdmin(request, module->settings);
+    if(authorization != ESP_OK) {
+        return authorization;
+    }
     return module->getSettings(request);
 }
 
@@ -278,6 +294,10 @@ esp_err_t SettingsHttpModule::patchSettingsHandler(httpd_req_t* request) {
     SettingsHttpModule* module = static_cast<SettingsHttpModule*>(request->user_ctx);
     if(module == nullptr || module->settings == nullptr) {
         return sendError(request, "500 Internal Server Error", "settings unavailable");
+    }
+    esp_err_t authorization = authorizeAdmin(request, module->settings);
+    if(authorization != ESP_OK) {
+        return authorization;
     }
     return module->patchSettings(request);
 }
@@ -287,6 +307,10 @@ esp_err_t SettingsHttpModule::getMetersHandler(httpd_req_t* request) {
     if(module == nullptr || module->settings == nullptr) {
         return sendError(request, "500 Internal Server Error", "settings unavailable");
     }
+    esp_err_t authorization = authorizeAdmin(request, module->settings);
+    if(authorization != ESP_OK) {
+        return authorization;
+    }
     return module->getMeters(request);
 }
 
@@ -295,6 +319,10 @@ esp_err_t SettingsHttpModule::getMeterHandler(httpd_req_t* request) {
     if(module == nullptr || module->settings == nullptr) {
         return sendError(request, "500 Internal Server Error", "settings unavailable");
     }
+    esp_err_t authorization = authorizeAdmin(request, module->settings);
+    if(authorization != ESP_OK) {
+        return authorization;
+    }
     return module->getMeter(request);
 }
 
@@ -302,6 +330,10 @@ esp_err_t SettingsHttpModule::patchMeterHandler(httpd_req_t* request) {
     SettingsHttpModule* module = static_cast<SettingsHttpModule*>(request->user_ctx);
     if(module == nullptr || module->settings == nullptr) {
         return sendError(request, "500 Internal Server Error", "settings unavailable");
+    }
+    esp_err_t authorization = authorizeAdmin(request, module->settings);
+    if(authorization != ESP_OK) {
+        return authorization;
     }
     return module->patchMeter(request);
 }

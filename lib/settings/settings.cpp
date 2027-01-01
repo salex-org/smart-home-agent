@@ -29,10 +29,29 @@ namespace {
     const char* const DEVICE_NAME_PREFIX = "smo-";
     const size_t DEVICE_NAME_MAX_LENGTH = 24;
 
+    const char* const DEFAULT_UI_PASSWORD = "admin123";
+    const char* const DEFAULT_METRICS_PASSWORD = "metrics123";
+
+    const char* const DEFAULT_METER_ELECTRICITY = "electricity";
+    const char* const DEFAULT_METER_GAS = "gas";
+    const double DEFAULT_ELECTRICITY_INCREMENT = 13.33;
+    const uint32_t DEFAULT_ELECTRICITY_INTERVAL = 500UL;
+    const double DEFAULT_GAS_INCREMENT = 0.1;
+    const uint32_t DEFAULT_GAS_INTERVAL = 5000UL;
+
     bool hasMeterKeys(Preferences& preferences) {
         return preferences.isKey(KEY_METER_READING) &&
                preferences.isKey(KEY_METER_INCREMENT) &&
                preferences.isKey(KEY_METER_INTERVAL);
+    }
+
+    bool hasAnyMeterKey(Preferences& preferences) {
+        return preferences.isKey(KEY_METER_READING) ||
+               preferences.isKey(KEY_METER_INCREMENT) ||
+               preferences.isKey(KEY_METER_INTERVAL) ||
+               preferences.isKey(KEY_METER_TIMESTAMP_MS) ||
+               preferences.isKey(KEY_METER_TIMESTAMP_LEGACY) ||
+               preferences.isKey(KEY_METER_CONSUMPTION);
     }
 
     uint64_t currentTimestamp() {
@@ -104,7 +123,30 @@ bool SettingsManager::load() {
 
     this->certificate = this->loadBlob(KEY_CERTIFICATE);
     this->privateKey = this->loadBlob(KEY_PRIVATE_KEY);
-    return this->ensureDeviceName();
+
+    if(!this->ensureDefaultPasswords()) {
+        return false;
+    }
+    if(!this->ensureDeviceName()) {
+        return false;
+    }
+    return this->ensureDefaultMeters();
+}
+
+bool SettingsManager::ensureDefaultPasswords() {
+    if(this->uiPassword.empty()) {
+        this->uiPassword = DEFAULT_UI_PASSWORD;
+        if(!this->storeString(KEY_UI_PASSWORD, this->uiPassword)) {
+            return false;
+        }
+    }
+    if(this->metricsPassword.empty()) {
+        this->metricsPassword = DEFAULT_METRICS_PASSWORD;
+        if(!this->storeString(KEY_METRICS_PASSWORD, this->metricsPassword)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool SettingsManager::ensureDeviceName() {
@@ -116,6 +158,59 @@ bool SettingsManager::ensureDeviceName() {
     // not overwritten and the BLE/mDNS hostname stays stable.
     this->deviceName = this->createDefaultDeviceName();
     return this->storeString(KEY_DEVICE_NAME, this->deviceName);
+}
+
+bool SettingsManager::ensureDefaultMeters() {
+    if(!this->ensureDefaultMeter(DEFAULT_METER_ELECTRICITY,
+                                 DEFAULT_ELECTRICITY_INCREMENT,
+                                 DEFAULT_ELECTRICITY_INTERVAL)) {
+        return false;
+    }
+    return this->ensureDefaultMeter(DEFAULT_METER_GAS,
+                                    DEFAULT_GAS_INCREMENT,
+                                    DEFAULT_GAS_INTERVAL);
+}
+
+bool SettingsManager::ensureDefaultMeter(const std::string& meterName,
+                                         double incrementPerPulse,
+                                         uint32_t stabilizationInterval) {
+    if(!this->opened) {
+        return false;
+    }
+
+    Preferences meterPreferences;
+    if(!meterPreferences.begin(this->getMeterNamespace(meterName).c_str(), false)) {
+        return false;
+    }
+    if(!hasAnyMeterKey(meterPreferences)) {
+        meterPreferences.end();
+        return this->createMeter(meterName, incrementPerPulse, stabilizationInterval, 0.0, 0ULL, 0.0);
+    }
+
+    // Preserve existing meter values and only initialize missing fields.
+    bool stored = true;
+    if(!meterPreferences.isKey(KEY_METER_READING)) {
+        stored = meterPreferences.putDouble(KEY_METER_READING, 0.0) == sizeof(double) && stored;
+    }
+    if(!meterPreferences.isKey(KEY_METER_INCREMENT)) {
+        stored = meterPreferences.putDouble(KEY_METER_INCREMENT, incrementPerPulse) == sizeof(double) && stored;
+    }
+    if(!meterPreferences.isKey(KEY_METER_INTERVAL)) {
+        stored = meterPreferences.putUInt(KEY_METER_INTERVAL, stabilizationInterval) == sizeof(uint32_t) && stored;
+    }
+    if(!meterPreferences.isKey(KEY_METER_TIMESTAMP_MS) &&
+       !meterPreferences.isKey(KEY_METER_TIMESTAMP_LEGACY)) {
+        stored = meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, currentTimestamp()) == sizeof(uint64_t) && stored;
+    }
+    if(!meterPreferences.isKey(KEY_METER_CONSUMPTION)) {
+        stored = meterPreferences.putDouble(KEY_METER_CONSUMPTION, 0.0) == sizeof(double) && stored;
+    }
+    meterPreferences.end();
+
+    if(!stored) {
+        return false;
+    }
+    return this->registerMeterName(meterName);
 }
 
 const std::string& SettingsManager::getDeviceName() const {
@@ -258,26 +353,32 @@ bool SettingsManager::createMeter(const std::string& meterName,
     meterPreferences.end();
 
     // Keep a name registry in the settings namespace so meters can be listed.
-    std::vector<std::string> names = this->getMeterNames();
-    if(std::find(names.begin(), names.end(), meterName) == names.end()) {
-        names.push_back(meterName);
-        std::string serialized;
-        for(size_t index = 0; index < names.size(); index++) {
-            if(index > 0) {
-                serialized += '\n';
-            }
-            serialized += names[index];
+    if(!this->registerMeterName(meterName)) {
+        Preferences cleanupPreferences;
+        if(cleanupPreferences.begin(this->getMeterNamespace(meterName).c_str(), false)) {
+            removeMeterKeys(cleanupPreferences);
+            cleanupPreferences.end();
         }
-        if(!this->storeString(KEY_METER_NAMES, serialized)) {
-            Preferences cleanupPreferences;
-            if(cleanupPreferences.begin(this->getMeterNamespace(meterName).c_str(), false)) {
-                removeMeterKeys(cleanupPreferences);
-                cleanupPreferences.end();
-            }
-            return false;
-        }
+        return false;
     }
     return true;
+}
+
+bool SettingsManager::registerMeterName(const std::string& meterName) {
+    std::vector<std::string> names = this->getMeterNames();
+    if(std::find(names.begin(), names.end(), meterName) != names.end()) {
+        return true;
+    }
+
+    names.push_back(meterName);
+    std::string serialized;
+    for(size_t index = 0; index < names.size(); index++) {
+        if(index > 0) {
+            serialized += '\n';
+        }
+        serialized += names[index];
+    }
+    return this->storeString(KEY_METER_NAMES, serialized);
 }
 
 std::vector<std::string> SettingsManager::getMeterNames() const {

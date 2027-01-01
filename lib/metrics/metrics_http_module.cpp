@@ -1,57 +1,15 @@
 #include "metrics_http_module.h"
 
 #include <cstdio>
-#include <cstring>
 #include <vector>
+
+#include "basic_auth.h"
 
 namespace {
     const char* const METRICS_URI = "/metrics";
     const char* const METRICS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8";
-
-    int base64Value(char character) {
-        if(character >= 'A' && character <= 'Z') {
-            return character - 'A';
-        }
-        if(character >= 'a' && character <= 'z') {
-            return character - 'a' + 26;
-        }
-        if(character >= '0' && character <= '9') {
-            return character - '0' + 52;
-        }
-        if(character == '+') {
-            return 62;
-        }
-        if(character == '/') {
-            return 63;
-        }
-        return -1;
-    }
-
-    bool decodeBase64(const char* input, std::string& output) {
-        output.clear();
-        int value = 0;
-        int bits = 0;
-        for(const char* pointer = input; *pointer != '\0'; pointer++) {
-            if(*pointer == '=') {
-                break;
-            }
-            int decoded = base64Value(*pointer);
-            if(decoded < 0) {
-                if(*pointer == '\r' || *pointer == '\n') {
-                    continue;
-                }
-                return false;
-            }
-            value = (value << 6) | decoded;
-            bits += 6;
-            if(bits >= 8) {
-                bits -= 8;
-                output.push_back(static_cast<char>((value >> bits) & 0xFF));
-                value &= (1 << bits) - 1;
-            }
-        }
-        return true;
-    }
+    const char* const METRICS_AUTH_USERNAME = "metrics";
+    const char* const METRICS_AUTH_REALM = "metrics";
 
     std::string escapeLabelValue(const std::string& value) {
         std::string escaped;
@@ -144,37 +102,13 @@ esp_err_t MetricsHttpModule::metricsHandler(httpd_req_t* request) {
 }
 
 bool MetricsHttpModule::isAuthorized(httpd_req_t* request) const {
-    const std::string& password = this->settings->getMetricsPassword();
-    if(password.empty()) {
-        return true;
-    }
-
-    char header[256];
-    if(httpd_req_get_hdr_value_str(request, "Authorization", header, sizeof(header)) != ESP_OK) {
-        return false;
-    }
-    if(strncmp(header, "Basic ", 6) != 0) {
-        return false;
-    }
-
-    std::string decoded;
-    if(!decodeBase64(header + 6, decoded)) {
-        return false;
-    }
-    size_t separator = decoded.find(':');
-    if(separator == std::string::npos) {
-        return false;
-    }
-    return decoded.substr(separator + 1) == password;
+    return checkBasicAuth(request, METRICS_AUTH_USERNAME, this->settings->getMetricsPassword());
 }
 
 esp_err_t MetricsHttpModule::getMetrics(httpd_req_t* request) const {
     if(!this->isAuthorized(request)) {
-        httpd_resp_set_status(request, "401 Unauthorized");
+        prepareBasicAuthChallenge(request, METRICS_AUTH_REALM);
         httpd_resp_set_type(request, "text/plain; charset=utf-8");
-        httpd_resp_set_hdr(request, "WWW-Authenticate", "Basic realm=\"metrics\"");
-        httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-        httpd_resp_set_hdr(request, "Connection", "close");
         return httpd_resp_send(request, "unauthorized\n", HTTPD_RESP_USE_STRLEN);
     }
 
