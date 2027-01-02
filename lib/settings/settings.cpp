@@ -10,7 +10,6 @@
 namespace {
     const char* const NVS_NAMESPACE = "settings";
     const char* const KEY_DEVICE_NAME = "name";
-    const char* const KEY_LEGACY_PASSWORD = "password";
     const char* const KEY_UI_PASSWORD = "ui_password";
     const char* const KEY_METRICS_PASSWORD = "metrics_pass";
     const char* const KEY_HTTP_PORT = "http_port";
@@ -22,7 +21,6 @@ namespace {
     const char* const KEY_METER_INCREMENT = "increment";
     const char* const KEY_METER_INTERVAL = "interval";
     const char* const KEY_METER_TIMESTAMP_MS = "reading_ts_ms";
-    const char* const KEY_METER_TIMESTAMP_LEGACY = "reading_ts";
     const char* const KEY_METER_CONSUMPTION = "consumption";
     const char* const KEY_METER_NAMES = "meter_names";
 
@@ -50,7 +48,6 @@ namespace {
                preferences.isKey(KEY_METER_INCREMENT) ||
                preferences.isKey(KEY_METER_INTERVAL) ||
                preferences.isKey(KEY_METER_TIMESTAMP_MS) ||
-               preferences.isKey(KEY_METER_TIMESTAMP_LEGACY) ||
                preferences.isKey(KEY_METER_CONSUMPTION);
     }
 
@@ -63,24 +60,19 @@ namespace {
                static_cast<uint64_t>(now.tv_usec) / 1000ULL;
     }
 
-    uint64_t loadMeterTimestamp(Preferences& preferences) {
-        if(preferences.isKey(KEY_METER_TIMESTAMP_MS)) {
-            return preferences.getULong64(KEY_METER_TIMESTAMP_MS, 0);
-        }
-        if(preferences.isKey(KEY_METER_TIMESTAMP_LEGACY)) {
-            uint32_t legacySeconds = preferences.getUInt(KEY_METER_TIMESTAMP_LEGACY, 0);
-            return static_cast<uint64_t>(legacySeconds) * 1000ULL;
-        }
-        return 0;
-    }
-
     void removeMeterKeys(Preferences& preferences) {
-        preferences.remove(KEY_METER_READING);
-        preferences.remove(KEY_METER_INCREMENT);
-        preferences.remove(KEY_METER_INTERVAL);
-        preferences.remove(KEY_METER_TIMESTAMP_MS);
-        preferences.remove(KEY_METER_TIMESTAMP_LEGACY);
-        preferences.remove(KEY_METER_CONSUMPTION);
+        const char* const keys[] = {
+            KEY_METER_READING,
+            KEY_METER_INCREMENT,
+            KEY_METER_INTERVAL,
+            KEY_METER_TIMESTAMP_MS,
+            KEY_METER_CONSUMPTION,
+        };
+        for(const char* key : keys) {
+            if(preferences.isKey(key)) {
+                preferences.remove(key);
+            }
+        }
     }
 }
 
@@ -107,15 +99,6 @@ bool SettingsManager::load() {
     this->deviceName = this->loadString(KEY_DEVICE_NAME);
 
     this->uiPassword = this->loadString(KEY_UI_PASSWORD);
-    if(this->uiPassword.empty() && this->preferences.isKey(KEY_LEGACY_PASSWORD)) {
-        std::string legacyPassword = this->loadString(KEY_LEGACY_PASSWORD);
-        if(!legacyPassword.empty()) {
-            this->uiPassword = legacyPassword;
-            if(this->storeString(KEY_UI_PASSWORD, this->uiPassword)) {
-                this->preferences.remove(KEY_LEGACY_PASSWORD);
-            }
-        }
-    }
     this->metricsPassword = this->loadString(KEY_METRICS_PASSWORD);
 
     this->httpPort = this->loadPort(KEY_HTTP_PORT, SettingsManager::DEFAULT_HTTP_PORT);
@@ -198,8 +181,7 @@ bool SettingsManager::ensureDefaultMeter(const std::string& meterName,
     if(!meterPreferences.isKey(KEY_METER_INTERVAL)) {
         stored = meterPreferences.putUInt(KEY_METER_INTERVAL, stabilizationInterval) == sizeof(uint32_t) && stored;
     }
-    if(!meterPreferences.isKey(KEY_METER_TIMESTAMP_MS) &&
-       !meterPreferences.isKey(KEY_METER_TIMESTAMP_LEGACY)) {
+    if(!meterPreferences.isKey(KEY_METER_TIMESTAMP_MS)) {
         stored = meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, currentTimestamp()) == sizeof(uint64_t) && stored;
     }
     if(!meterPreferences.isKey(KEY_METER_CONSUMPTION)) {
@@ -259,9 +241,6 @@ const std::string& SettingsManager::getUiPassword() const {
 bool SettingsManager::setUiPassword(const std::string& password) {
     if(!this->storeString(KEY_UI_PASSWORD, password)) {
         return false;
-    }
-    if(this->preferences.isKey(KEY_LEGACY_PASSWORD)) {
-        this->preferences.remove(KEY_LEGACY_PASSWORD);
     }
     this->uiPassword = password;
     return true;
@@ -342,9 +321,6 @@ bool SettingsManager::createMeter(const std::string& meterName,
                   meterPreferences.putUInt(KEY_METER_INTERVAL, stabilizationInterval) == sizeof(uint32_t) &&
                   meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, timestamp) == sizeof(uint64_t) &&
                   meterPreferences.putDouble(KEY_METER_CONSUMPTION, currentConsumption) == sizeof(double);
-    if(stored) {
-        meterPreferences.remove(KEY_METER_TIMESTAMP_LEGACY);
-    }
     if(!stored) {
         removeMeterKeys(meterPreferences);
         meterPreferences.end();
@@ -433,7 +409,7 @@ bool SettingsManager::getMeter(const std::string& meterName, MeterSettings& sett
     settings.reading = meterPreferences.getDouble(KEY_METER_READING, 0.0);
     settings.incrementPerPulse = meterPreferences.getDouble(KEY_METER_INCREMENT, 0.0);
     settings.stabilizationInterval = meterPreferences.getUInt(KEY_METER_INTERVAL, 0);
-    settings.readingTimestamp = loadMeterTimestamp(meterPreferences);
+    settings.readingTimestamp = meterPreferences.getULong64(KEY_METER_TIMESTAMP_MS, 0);
     settings.currentConsumption = meterPreferences.getDouble(KEY_METER_CONSUMPTION, 0.0);
     meterPreferences.end();
     return true;
@@ -470,7 +446,7 @@ bool SettingsManager::getMeterReadingTimestamp(const std::string& meterName, uin
         meterPreferences.end();
         return false;
     }
-    readingTimestamp = loadMeterTimestamp(meterPreferences);
+    readingTimestamp = meterPreferences.getULong64(KEY_METER_TIMESTAMP_MS, 0);
     meterPreferences.end();
     return true;
 }
@@ -494,9 +470,6 @@ bool SettingsManager::setMeterReading(const std::string& meterName, double readi
     }
     bool stored = meterPreferences.putDouble(KEY_METER_READING, reading) == sizeof(double) &&
                   meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, readingTimestamp) == sizeof(uint64_t);
-    if(stored) {
-        meterPreferences.remove(KEY_METER_TIMESTAMP_LEGACY);
-    }
     meterPreferences.end();
     return stored;
 }
@@ -515,9 +488,6 @@ bool SettingsManager::setMeterReadingTimestamp(const std::string& meterName, uin
         return false;
     }
     bool stored = meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, readingTimestamp) == sizeof(uint64_t);
-    if(stored) {
-        meterPreferences.remove(KEY_METER_TIMESTAMP_LEGACY);
-    }
     meterPreferences.end();
     return stored;
 }
@@ -613,9 +583,6 @@ bool SettingsManager::incrementMeterReading(const std::string& meterName) {
     // Only reading and its timestamp are written; increment and interval stay untouched.
     bool stored = meterPreferences.putDouble(KEY_METER_READING, reading + increment) == sizeof(double) &&
                   meterPreferences.putULong64(KEY_METER_TIMESTAMP_MS, currentTimestamp()) == sizeof(uint64_t);
-    if(stored) {
-        meterPreferences.remove(KEY_METER_TIMESTAMP_LEGACY);
-    }
     meterPreferences.end();
     return stored;
 }
