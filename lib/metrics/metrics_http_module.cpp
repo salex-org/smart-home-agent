@@ -116,27 +116,40 @@ esp_err_t MetricsHttpModule::getMetrics(httpd_req_t* request) const {
 }
 
 std::string MetricsHttpModule::buildMetrics() const {
+    struct MeterMetric {
+        std::string name;
+        MeterSettings settings;
+    };
+
+    std::vector<MeterMetric> meters;
+    for(const std::string& meterName : this->settings->getMeterNames()) {
+        MeterSettings meter;
+        if(this->settings->getMeter(meterName, meter)) {
+            meters.push_back({meterName, meter});
+        }
+    }
+
+    const std::string& deviceName = this->settings->getDeviceName();
     std::string output;
-    output.reserve(256);
+    output.reserve(256 + meters.size() * 192);
 
     output += "# HELP smart_home_agent_meter_reading Current meter reading.\n";
     output += "# TYPE smart_home_agent_meter_reading gauge\n";
+    for(const MeterMetric& meter : meters) {
+        appendMetric(output, "smart_home_agent_meter_reading", deviceName, meter.name, meter.settings.reading);
+    }
+
     output += "# HELP smart_home_agent_meter_consumption Current meter consumption.\n";
     output += "# TYPE smart_home_agent_meter_consumption gauge\n";
+    for(const MeterMetric& meter : meters) {
+        appendMetric(output, "smart_home_agent_meter_consumption", deviceName, meter.name, meter.settings.currentConsumption);
+    }
+
     output += "# HELP smart_home_agent_meter_reading_timestamp_seconds Unix timestamp of the last meter reading.\n";
     output += "# TYPE smart_home_agent_meter_reading_timestamp_seconds gauge\n";
-
-    const std::string& deviceName = this->settings->getDeviceName();
-    std::vector<std::string> meterNames = this->settings->getMeterNames();
-    for(const std::string& meterName : meterNames) {
-        MeterSettings meter;
-        if(!this->settings->getMeter(meterName, meter)) {
-            continue;
-        }
-        appendMetric(output, "smart_home_agent_meter_reading", deviceName, meterName, meter.reading);
-        appendMetric(output, "smart_home_agent_meter_consumption", deviceName, meterName, meter.currentConsumption);
-        appendMetric(output, "smart_home_agent_meter_reading_timestamp_seconds", deviceName, meterName,
-                     static_cast<double>(meter.readingTimestamp) / 1000.0);
+    for(const MeterMetric& meter : meters) {
+        appendMetric(output, "smart_home_agent_meter_reading_timestamp_seconds", deviceName, meter.name,
+                     static_cast<double>(meter.settings.readingTimestamp) / 1000.0);
     }
 
     return output;
