@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <ESPmDNS.h>
 #include <WiFi.h>
 
 #include <ctime>
@@ -52,6 +53,7 @@ std::unique_ptr<SettingsHttpModule> settingsHttpModule;
 std::unique_ptr<MetricsHttpModule> metricsHttpModule;
 std::unique_ptr<UiHttpModule> uiHttpModule;
 std::unique_ptr<HttpServer> httpServer;
+bool mdnsStarted = false;
 ProgramMode currentProgramMode = RUN_MODE;
 
 static void releaseBluetoothMemory() {
@@ -80,6 +82,39 @@ static bool connectWiFi(unsigned long timeoutMs) {
 
     Serial.printf("WLAN verbunden, IP: %s\n", WiFi.localIP().toString().c_str());
     return true;
+}
+
+static void startMdns() {
+    if(mdnsStarted || WiFi.status() != WL_CONNECTED) {
+        return;
+    }
+
+    const std::string& deviceName = settingsManager.getDeviceName();
+    if(!MDNS.begin(deviceName.c_str())) {
+        Serial.println("mDNS konnte nicht gestartet werden");
+        return;
+    }
+    mdnsStarted = true;
+
+    if(settingsManager.hasTlsCredentials()) {
+        uint16_t port = settingsManager.getHttpsPort();
+        MDNS.addService("https", "tcp", port);
+        Serial.printf("mDNS gestartet: https://%s.local:%u\n",
+                      deviceName.c_str(), static_cast<unsigned>(port));
+    } else {
+        uint16_t port = settingsManager.getHttpPort();
+        MDNS.addService("http", "tcp", port);
+        Serial.printf("mDNS gestartet: http://%s.local:%u\n",
+                      deviceName.c_str(), static_cast<unsigned>(port));
+    }
+}
+
+static void stopMdns() {
+    if(!mdnsStarted) {
+        return;
+    }
+    MDNS.end();
+    mdnsStarted = false;
 }
 
 static bool synchronizeTime(unsigned long timeoutMs) {
@@ -112,10 +147,12 @@ static void loopWiFiWatchdog() {
     lastCheck = now;
 
     if(WiFi.status() == WL_CONNECTED) {
+        startMdns();
         return;
     }
 
     Serial.println("WLAN-Verbindung unterbrochen, verbinde neu...");
+    stopMdns();
     WiFi.disconnect();
     WiFi.begin();
 }
@@ -204,6 +241,7 @@ void setup() {
 
         if(connectWiFi(10000UL)) {
             synchronizeTime(15000UL);
+            startMdns();
         }
 
         displayManager.addPage(&welcomePage);
