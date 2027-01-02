@@ -3,14 +3,20 @@
 
 #include <ctime>
 #include <memory>
+#include <vector>
 
 #include <esp_bt.h>
 #include <esp_system.h>
 
-#include "hardware.h"
+#include "communication.h"
 #include "display.h"
+#include "hardware.h"
+#include "measuring.h"
+#include "metrics_http_module.h"
 #include "provisioning.h"
+#include "setting_http_module.h"
 #include "settings.h"
+#include "ui.h"
 
 // Workaround for arduino-esp32 2.x: initArduino() releases all BT memory if the weak
 // btInUse() (returning false) is linked instead of the strong one from esp32-hal-bt.c.
@@ -40,6 +46,12 @@ WelcomePage welcomePage;
 SettingsManager settingsManager;
 DisplayManager displayManager(DISPLAY_ADDRESS, BUTTON_PIN);
 std::unique_ptr<Provisioner> provisioner;
+std::unique_ptr<MeasuringController> electricityMeasuringController;
+std::unique_ptr<MeasuringController> gasMeasuringController;
+std::unique_ptr<SettingsHttpModule> settingsHttpModule;
+std::unique_ptr<MetricsHttpModule> metricsHttpModule;
+std::unique_ptr<UiHttpModule> uiHttpModule;
+std::unique_ptr<HttpServer> httpServer;
 ProgramMode currentProgramMode = RUN_MODE;
 
 static void releaseBluetoothMemory() {
@@ -108,6 +120,54 @@ static void loopWiFiWatchdog() {
     WiFi.begin();
 }
 
+static void setupMeasuringControllers() {
+    MeterSettings electricityMeter;
+    if(settingsManager.getMeter("electricity", electricityMeter)) {
+        electricityMeasuringController.reset(new MeasuringController(
+            settingsManager,
+            "electricity",
+            IR_SENSOR,
+            HIGH,
+            electricityMeter.stabilizationInterval,
+            IR_STATUS_LED));
+        electricityMeasuringController->setup();
+    } else {
+        Serial.println("Messkonfiguration fuer electricity nicht gefunden");
+    }
+
+    MeterSettings gasMeter;
+    if(settingsManager.getMeter("gas", gasMeter)) {
+        gasMeasuringController.reset(new MeasuringController(
+            settingsManager,
+            "gas",
+            REED_CONTACT,
+            HIGH,
+            gasMeter.stabilizationInterval,
+            REED_STATUS_LED));
+        gasMeasuringController->setup();
+    } else {
+        Serial.println("Messkonfiguration fuer gas nicht gefunden");
+    }
+}
+
+static void setupHttpServer() {
+    settingsHttpModule.reset(new SettingsHttpModule(&settingsManager));
+    metricsHttpModule.reset(new MetricsHttpModule(&settingsManager));
+    uiHttpModule.reset(new UiHttpModule());
+
+    // Register API and metrics before the UI wildcard route so GET requests
+    // to /api/settings and /metrics are not captured by the UI file handler.
+    std::vector<HttpServerModule*> modules;
+    modules.push_back(settingsHttpModule.get());
+    modules.push_back(metricsHttpModule.get());
+    modules.push_back(uiHttpModule.get());
+
+    httpServer.reset(new HttpServer(modules, &settingsManager));
+    if(!httpServer->begin()) {
+        Serial.println("HTTP-Server konnte nicht initialisiert werden");
+    }
+}
+
 void setup() {
     // wait 5 seconds before running the bootstrap to ensure hardware is ready
     delay(3000);
@@ -147,6 +207,9 @@ void setup() {
         }
 
         displayManager.addPage(&welcomePage);
+
+        setupMeasuringControllers();
+        setupHttpServer();
     }
 
     // Start display manager before provisioning uses it
@@ -159,5 +222,14 @@ void loop() {
         provisioner->loop();
     } else if(currentProgramMode == RUN_MODE) {
         loopWiFiWatchdog();
+        if(electricityMeasuringController) {
+            electricityMeasuringController->loop();
+        }
+        if(gasMeasuringController) {
+            gasMeasuringController->loop();
+        }
+        if(httpServer) {
+            httpServer->loop();
+        }
     }
 }

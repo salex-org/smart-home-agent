@@ -75,6 +75,14 @@ bool startHttpsServerOnPort(httpd_handle_t* server, uint16_t port,
 
 }
 
+bool HttpServerModule::begin(httpd_handle_t webServerValue) {
+    return webServerValue != nullptr;
+}
+
+std::string HttpServerModule::getName() {
+    return "";
+}
+
 HttpServer::HttpServer(std::vector<HttpServerModule*> modules,
             SettingsManager* settings) :
         settings(settings),
@@ -115,6 +123,38 @@ HttpServer::HttpServer(std::vector<HttpServerModule*> modules,
     } else {
         startHttpServerOnPort(&this->webServer, httpPort);
     }
+}
+
+bool HttpServer::begin() {
+    if(this->webServer == nullptr) {
+        Serial.println("HTTP-Server nicht gestartet");
+        return false;
+    }
+
+    for(HttpServerModule* module : this->modules) {
+        if(module == nullptr) {
+            continue;
+        }
+        if(!module->begin(this->webServer)) {
+            Serial.printf("HTTP-Modul %s konnte nicht initialisiert werden\n",
+                module->getName().c_str());
+            return false;
+        }
+        if(!module->startUp()) {
+            Serial.printf("HTTP-Modul %s konnte nicht gestartet werden\n",
+                module->getName().c_str());
+            return false;
+        }
+        if(!module->registerHandler()) {
+            Serial.printf("HTTP-Modul %s konnte keine Handler registrieren\n",
+                module->getName().c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+void HttpServer::loop() {
 }
 
 esp_err_t HttpServer::redirectHandler(httpd_req_t* request) {
